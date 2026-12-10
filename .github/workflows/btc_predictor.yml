@@ -1,0 +1,28 @@
+name: BTC Daily Trend & Probability Predictor
+
+on:
+  schedule:
+    # 每天 UTC 时间 23:59 自动运行（对应北京时间次日 07:59）
+    - cron: '59 23 * * *'
+  # 允许在 GitHub 网页端随时手动点击运行测试
+  workflow_dispatch:
+
+jobs:
+  predict-btc:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 2. 配置 Python 3.11 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 3. 安装依赖包
+        run: pip install requests beautifulsoup4
+
+      - name: 4. 执行 BTC 统计与次日概率推演脚本
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+        run: python btc_daily_predictor.py
