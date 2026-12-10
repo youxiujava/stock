@@ -41,6 +41,7 @@ def get_btc_klines_210d():
                     candles.append({
                         "dt": dt,
                         "date": dt.strftime("%Y-%m-%d"),
+                        "day_str": dt.strftime("%d日"),
                         "open": float(row[1]),
                         "close": float(row[4])
                     })
@@ -131,6 +132,18 @@ def calculate_next_day_probability(up_days, down_days, total_days_in_month):
 
     return final_up_prob, final_down_prob, remaining_days
 
+def format_daily_breakdown(month_candles):
+    """将当月每天的涨跌格式化为紧凑易读的多行明细（每行 5 天）"""
+    tags = []
+    for c in month_candles:
+        short_flag = "跌📉" if c["open"] > c["close"] else "涨📈"
+        tags.append(f"{c['day_str']}{short_flag}")
+
+    lines = []
+    for i in range(0, len(tags), 5):
+        lines.append("   └ " + " | ".join(tags[i:i+5]))
+    return "\n".join(lines)
+
 def send_feishu_alert(full_text):
     print(f"\n[准备推送飞书]\n{full_text}\n")
     if not WEBHOOK_URL:
@@ -183,6 +196,9 @@ if __name__ == "__main__":
     pct_change = ((today_candle["close"] - today_candle["open"]) / today_candle["open"]) * 100
     total_days_in_month = calendar.monthrange(now_utc.year, now_utc.month)[1]
 
+    # 生成当月逐日涨跌明细
+    daily_breakdown_text = format_daily_breakdown(month_candles)
+
     # 计算次日概率
     up_prob, down_prob, rem_days = calculate_next_day_probability(
         up_days, down_days, total_days_in_month
@@ -203,7 +219,8 @@ if __name__ == "__main__":
         f"• 今日最终标记: 【{today_candle['status']}】 ({pct_change:+.2f}%)\n\n"
         f"2️⃣ 本月涨跌平衡统计（强制规则：月内半涨半跌）\n"
         f"• {now_utc.month}月总天数: {total_days_in_month} 天（基准目标: 涨/跌各约 {total_days_in_month/2:.1f} 天）\n"
-        f"• 截至今日累计: 涨 {up_days} 天 | 跌 {down_days} 天（本月剩余 {rem_days} 天）\n\n"
+        f"• 截至今日累计: 涨 {up_days} 天 | 跌 {down_days} 天（本月剩余 {rem_days} 天）\n"
+        f"• 当月逐日明细:\n{daily_breakdown_text}\n\n"
         f"3️⃣ 核心估值与市场恐慌指标\n"
         f"• 📐 Ahr999 指标: {ahr999_val}（<0.45抄底 | 0.45~1.2定投）\n"
         f"   └ 200日定投成本: ${cost_200d:,.2f} | 拟合估值: ${exp_val:,.2f}\n"
