@@ -2,13 +2,15 @@ import requests
 import time
 import json
 import os
+import re
 from datetime import datetime
+from bs4 import BeautifulSoup
 
 # ================= 配置区 =================
+# 注意：不要写死 Host，让 requests 根据请求的是 data.sec.gov 还是 www.sec.gov 自动匹配
 HEADERS = {
     "User-Agent": "PersonalResearchTracker linghuadeya@gmail.com",
-    "Accept-Encoding": "gzip, deflate",
-    "Host": "data.sec.gov"
+    "Accept-Encoding": "gzip, deflate"
 }
 
 TARGETS = {
@@ -18,7 +20,7 @@ TARGETS = {
 
 WATCH_FORMS = {"424B5", "S-3ASR", "S-3", "8-K"}
 
-# 从 GitHub Secrets 环境变量中安全读取飞书 Webhook
+# 从 GitHub Secrets 环境变量中读取飞书 Webhook
 WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK", "")
 STATE_FILE = "seen_sec_filings.json"
 # ==========================================
@@ -68,6 +70,77 @@ def send_feishu_alert(title, message, doc_url=None):
     except Exception as e:
         print(f"❌ 飞书请求失败: {e}")
 
+def parse_8k_details(doc_url):
+    """抓取 8-K 正文并自动提取 ATM 增发股数、融资金额与买入 BTC 数量"""
+    try:
+        time.sleep(0.3)  # 遵守 SEC 请求限流规则
+        resp = requests.get(doc_url, headers=HEADERS, timeout=20)
+        resp.raise_for_status()
+
+        # 清洗 HTML 标签并合并多余空格，还原纯文本
+        soup = BeautifulSoup(resp.text, "html.parser")
+        text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+
+        extracted = []
+
+        # 1. 提取 ATM 卖出股数 (匹配 MSTR/ASST 常见财报披露句式)
+        shares_patterns = [
+            r"(?:sold|issued and sold)\s+(?:an aggregate of\s+)?([\d,]+)\s+(?:shares|Class A common stock|common stock)",
+            r"([\d,]+)\s+(?:Class A\s+)?common\s+shares\s+(?:were\s+)?sold"
+        ]
+        for pat in shares_patterns:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                extracted.append(f"📉 ATM 增发股数: {m.group(1)} 股")
+                break
+
+        # 2. 提取 ATM 融资金额 (净额或总额)
+        proceeds_patterns = [
+            r"(?:aggregate\s+)?(?:net|gross)\s+proceeds\s+(?:to\s+the\s+Company\s+)?of\s+(?:approximately\s+)?(\$[\d,.]+\s*(?:million|billion)?)",
+            r"for\s+(?:aggregate\s+)?(?:net|gross)\s+proceeds\s+of\s+(?:approximately\s+)?(\$[\d,.]+\s*(?:million|billion)?)"
+        ]
+        for pat in proceeds_patterns:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                extracted.append(f"💰 ATM 融资金额: {m.group(1)}")
+                break
+
+        # 3. 提取本期买入比特币数量及总成本
+        btc_buy_patterns = [
+            r"acquired\s+(?:approximately\s+)?([\d,]+(?:\.\d+)?)\s+bitcoins?\s+for\s+(?:approximately\s+)?(\$[\d,.]+\s*(?:million|billion)?)",
+            r"purchased\s+(?:approximately\s+)?([\d,]+(?:\.\d+)?)\s+bitcoins?"
+        ]
+        for pat in btc_buy_patterns:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                if len(m.groups()) >= 2 and m.group(2):
+                    extracted.append(f"₿ 本期增持 BTC: {m.group(1)} 枚 (花费 {m.group(2)})")
+                else:
+                    extracted.append(f"₿ 本期增持 BTC: {m.group(1)} 枚")
+                break
+
+        # 4. 提取最新累计 BTC 总持仓
+        total_btc_patterns = [
+            r"held\s+(?:an aggregate of\s+)?(?:approximately\s+)?([\d,]+(?:\.\d+)?)\s+bitcoins?",
+            r"aggregate\s+bitcoin\s+holdings\s+of\s+(?:approximately\s+)?([\d,]+(?:\.\d+)?)"
+        ]
+        for pat in total_btc_patterns:
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                extracted.append(f"🏦 累计总持仓: {m.group(1)} 枚 BTC")
+                break
+
+        if extracted:
+            return "\n".join(extracted)
+        else:
+            # 判断是否为非买币/非增发的普通 8-K（如高管人事变动或财报会议）
+            if "bitcoin" not in text.lower() and "at-the-market" not in text.lower():
+                return "ℹ️ 正文未提及 BTC 购买或 ATM 增发（可能为常规公司治理/业务公告）"
+            return "ℹ️ 检测到 BTC/ATM 相关词汇，但格式非标准，请点击下方链接查看原文明细。"
+
+    except Exception as e:
+        return f"⚠️ 自动解析 8-K 正文失败 ({e})，请点击原文链接查看。"
+
 def check_company(name, cik, seen_set, is_first_run):
     api_url = f"https://sec.gov{cik}.json"
     try:
@@ -89,7 +162,7 @@ def check_company(name, cik, seen_set, is_first_run):
 
             seen_set.add(unique_id)
 
-            # 首次初始化只记录历史基线，避免旧文件刷屏
+            # 首次运行仅记录历史基线，不刷屏推送旧文件
             if is_first_run:
                 continue
 
@@ -98,13 +171,25 @@ def check_company(name, cik, seen_set, is_first_run):
                 cik_int = str(int(cik))
                 doc_url = f"https://sec.gov{cik_int}/{acc_no_hyphen}/{primary_doc}"
 
-                priority = "🔴【最高级 ATM 增发预警】" if form in {"424B5", "S-3ASR"} else "🟡【SEC 重大事件 8-K】"
-                title = f"{priority} {name} 提交了 {form}"
-                msg = (
-                    f"📅 提交日期: {filing_date}\n"
-                    f"📝 文件说明: {description}\n"
-                    f"⚠️ 交易提示: 若为 424B5/S-3ASR，代表新 ATM 增发额度已生效，投行随时可能在盘中出售股票。"
-                )
+                if form in {"424B5", "S-3ASR"}:
+                    title = f"🔴【最高级 ATM 增发预警】{name} 提交了 {form}"
+                    msg = (
+                        f"📅 提交日期: {filing_date}\n"
+                        f"📝 文件说明: {description}\n"
+                        f"⚠️ 交易提示: 新 ATM 增发额度已生效，投行随时可能在盘中出售股票！"
+                    )
+                elif form == "8-K":
+                    title = f"🟡【SEC 8-K 公告解析】{name}"
+                    parsed_summary = parse_8k_details(doc_url)
+                    msg = (
+                        f"📅 提交日期: {filing_date}\n"
+                        f"📝 文件说明: {description}\n"
+                        f"📊 核心数据自动提取:\n{parsed_summary}"
+                    )
+                else:
+                    title = f"🔵【SEC 公告】{name} 提交了 {form}"
+                    msg = f"📅 提交日期: {filing_date}\n📝 文件说明: {description}"
+
                 send_feishu_alert(title, msg, doc_url)
 
     except Exception as e:
@@ -124,8 +209,8 @@ if __name__ == "__main__":
     if is_first_run:
         print("✅ 首次运行已完成历史基线同步！")
         send_feishu_alert(
-            "✅ GitHub Actions SEC 监控雷达初始化成功",
-            "监控标的: Strategy (MSTR) & Strive (ASST)\n监控表单: 424B5, S-3ASR, S-3, 8-K\n状态: 已同步历史记录，后续有新公告将自动推送。"
+            "✅ GitHub Actions SEC 监控雷达（含 8-K 自动解析版）已启动",
+            "监控标的: Strategy (MSTR) & Strive (ASST)\n新增功能: 自动提取 8-K 公告中的 ATM 卖出股数、融资金额与买入 BTC 数量。"
         )
     else:
         print("✅ 本轮扫描结束。")
