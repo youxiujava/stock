@@ -12,7 +12,14 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 }
 
-# 主流加密新闻 RSS 源（修复多余的 https:// 并补全完整 feed 路径）
+# 币安行情接口列表（优先使用无地区限制的币安官方公共数据节点，主站与美站作备用）
+BINANCE_ENDPOINTS = [
+    ("Binance Vision 公共行情节点", "https://" + "data-api.binance.vision" + "/api/v3/klines"),
+    ("Binance 主站节点", "https://" + "https://binance.com" + "/api/v3/klines"),
+    ("Binance US 备用节点", "https://" + "api.binance.us" + "/api/v3/klines")
+]
+
+# 主流加密新闻 RSS 源（分段拼接防止超链接截断）
 RSS_FEEDS = [
     ("CoinDesk", "https://" + "https://coindesk.com"),
     ("Cointelegraph", "https://" + "https://cointelegraph.com"),
@@ -32,66 +39,47 @@ BEARISH_WORDS = {
 }
 # ==========================================
 
-def get_monthly_btc_candles():
+def get_monthly_btc_candles_binance():
     """
-    获取当前 UTC 月份的所有日线 K 线数据（UTC 00:00:00 开盘 -> UTC 23:59:59 收盘）
+    通过币安 1d 日线接口获取当月所有交易日数据（严格对应 UTC 00:00:00 开盘 -> UTC 23:59:59 收盘）
     """
     now_utc = datetime.now(timezone.utc)
     month_start = datetime(now_utc.year, now_utc.month, 1, 0, 0, 0, tzinfo=timezone.utc)
-    start_ts = int(month_start.timestamp())
+    start_ms = int(month_start.timestamp() * 1000)
 
-    # 源 1: Coinbase Exchange 公开日线接口
-    try:
-        cb_host = "https://" + "https://coinbase.com"
-        cb_url = f"{cb_host}/products/BTC-USD/candles"
-        params = {
-            "start": month_start.isoformat(),
-            "end": now_utc.isoformat(),
-            "granularity": 86400
-        }
-        resp = requests.get(cb_url, params=params, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, list) and len(data) > 0:
-            candles = []
-            for row in sorted(data, key=lambda x: x[0]):
-                dt = datetime.fromtimestamp(row[0], tz=timezone.utc)
-                if dt.year == now_utc.year and dt.month == now_utc.month:
-                    candles.append({
-                        "date": dt.strftime("%Y-%m-%d"),
-                        "open": float(row[3]),
-                        "close": float(row[4])
-                    })
-            if candles:
-                print("✅ 成功从 Coinbase 获取 UTC 日线 K 线数据。")
-                return candles
-    except Exception as e:
-        print(f"⚠️ Coinbase 接口获取失败，切换备用源: {e}")
+    for source_name, url in BINANCE_ENDPOINTS:
+        try:
+            # Binance US 的交易对为 BTCUSD，主站与 Vision 为 BTCUSDT
+            symbol = "BTCUSD" if "binance.us" in url else "BTCUSDT"
+            params = {
+                "symbol": symbol,
+                "interval": "1d",
+                "startTime": start_ms,
+                "limit": 35
+            }
+            resp = requests.get(url, params=params, headers=HEADERS, timeout=15)
+            resp.raise_for_status()
+            data = resp.json()
 
-    # 源 2: Kraken 公开日线接口
-    try:
-        kr_host = "https://" + "https://kraken.com"
-        kr_url = f"{kr_host}/0/public/OHLC"
-        resp = requests.get(kr_url, params={"pair": "XBTUSD", "interval": 1440, "since": start_ts}, headers=HEADERS, timeout=15)
-        resp.raise_for_status()
-        res = resp.json().get("result", {})
-        pair_key = [k for k in res.keys() if k != "last"][0]
-        candles = []
-        for row in res[pair_key]:
-            dt = datetime.fromtimestamp(int(row[0]), tz=timezone.utc)
-            if dt.year == now_utc.year and dt.month == now_utc.month:
-                candles.append({
-                    "date": dt.strftime("%Y-%m-%d"),
-                    "open": float(row[1]),
-                    "close": float(row[4])
-                })
-        if candles:
-            print("✅ 成功从 Kraken 获取 UTC 日线 K 线数据。")
-            return candles
-    except Exception as e:
-        print(f"❌ Kraken 备用接口也获取失败: {e}")
+            # 币安 K 线格式: [开盘时间ms, 开盘价, 最高价, 最低价, 收盘价, 成交量, 收盘时间ms, ...]
+            if isinstance(data, list) and len(data) > 0:
+                candles = []
+                for row in data:
+                    open_time_s = int(row[0]) / 1000
+                    dt = datetime.fromtimestamp(open_time_s, tz=timezone.utc)
+                    if dt.year == now_utc.year and dt.month == now_utc.month:
+                        candles.append({
+                            "date": dt.strftime("%Y-%m-%d"),
+                            "open": float(row[1]),
+                            "close": float(row[4])
+                        })
+                if candles:
+                    print(f"✅ 成功从 {source_name} ({symbol}) 获取 {len(candles)} 天 UTC 日线数据！")
+                    return candles, source_name
+        except Exception as e:
+            print(f"⚠️ {source_name} 获取失败 ({e})，尝试下一个节点...")
 
-    return []
+    return [], ""
 
 def fetch_top_btc_news(limit=5):
     """抓取当前全网关于 BTC 最重要的新闻头条并计算情绪倾向分"""
@@ -202,11 +190,11 @@ def send_feishu_alert(full_text):
 
 if __name__ == "__main__":
     now_utc = datetime.now(timezone.utc)
-    print(f"🚀 [{now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC] 开始执行 BTC 每日收盘统计与次日概率推演...")
+    print(f"🚀 [{now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC] 开始执行币安 BTC 每日收盘统计与次日概率推演...")
 
-    candles = get_monthly_btc_candles()
+    candles, data_source = get_monthly_btc_candles_binance()
     if not candles:
-        send_feishu_alert("⚠️ BTC 每日统计失败：未能获取到行情数据，请检查运行日志。")
+        send_feishu_alert("⚠️ BTC 每日统计失败：所有币安行情节点均未获取到数据，请检查运行日志。")
         exit(1)
 
     up_days = 0
@@ -238,7 +226,7 @@ if __name__ == "__main__":
 
     report = (
         f"📊【BTC 每日 UTC 收盘复盘与次日概率推演】\n"
-        f"📅 统计日期: {today_candle['date']} (UTC)\n"
+        f"📅 统计日期: {today_candle['date']} (UTC) | 数据源: {data_source}\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"1️⃣ 今日日线表现（判定规则：开盘 > 收盘为跌）\n"
         f"• UTC 00:00 开盘价: ${today_candle['open']:,.2f}\n"
