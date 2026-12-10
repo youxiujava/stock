@@ -1,0 +1,45 @@
+name: SEC ATM & 8-K Monitor
+
+on:
+  schedule:
+    # 每 10 分钟自动运行一次（GitHub Actions 免费公开仓库无时长限制）
+    - cron: '*/10 * * * *'
+  # 允许在 GitHub 网页端手动点击运行测试
+  workflow_dispatch:
+
+permissions:
+  # 赋予工作流写入仓库的权限，用于保存 seen_sec_filings.json 状态文件
+  contents: write
+
+jobs:
+  scan-sec:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 2. 配置 Python 3.11 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 3. 安装依赖包
+        run: pip install -r requirements.txt
+
+      - name: 4. 执行 SEC 公告扫描脚本
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+        run: python sec_atm_monitor.py
+
+      - name: 5. 自动保存最新已读状态文件
+        run: |
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add seen_sec_filings.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update seen SEC filings state"
+            git push
+          else
+            echo "状态文件无变化，跳过提交。"
+          fi
