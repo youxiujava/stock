@@ -13,9 +13,9 @@ HEADERS = {
 
 # 币安行情接口列表（分段拼接防止超链接截断）
 BINANCE_ENDPOINTS = [
-    ("Binance Vision 公共行情节点", "https://" + "data-api.binance.vision" + "/api/v3/klines"),
-    ("Binance 主站节点", "https://" + "https://binance.com" + "/api/v3/klines"),
-    ("Binance US 备用节点", "https://" + "api.binance.us" + "/api/v3/klines")
+    ("Binance Vision 公共行情节点", "https://" + "data-api.binance" + ".vision/api/v3/klines"),
+    ("Binance 主站节点", "https://" + "api.binance" + ".com/api/v3/klines"),
+    ("Binance US 备用节点", "https://" + "api.binance" + ".us/api/v3/klines")
 ]
 # ==========================================
 
@@ -53,32 +53,37 @@ def get_btc_klines_210d():
     return [], ""
 
 def calculate_ahr999(candles):
-    """
-    计算经典 Ahr999 囤币指标
-    公式: Ahr999 = (当前价格 / 200日定投成本) * (当前价格 / 指数增长估值)
-    """
+    """计算经典 Ahr999 囤币指标"""
     recent_200 = candles[-200:]
     current_price = recent_200[-1]["close"]
 
-    # 1. 计算 200 日几何平均数（定投平均成本）
     log_sum = sum(math.log(c["close"]) for c in recent_200)
     cost_200d = math.exp(log_sum / 200.0)
 
-    # 2. 计算比特币创世区块 (2009-01-03) 至今的币龄与指数增长拟合估值
     genesis_dt = datetime(2009, 1, 3, 0, 0, 0, tzinfo=timezone.utc)
     now_dt = recent_200[-1]["dt"]
     coin_age_days = (now_dt - genesis_dt).days
     exp_valuation = 10 ** (5.84 * math.log10(coin_age_days) - 17.01)
 
-    # 3. 计算最终 Ahr999 数值
     ahr999_val = (current_price / cost_200d) * (current_price / exp_valuation)
     return round(ahr999_val, 3), round(cost_200d, 2), round(exp_valuation, 2)
+
+def calculate_fair_price(target_dt, current_price):
+    """
+    计算 BTC 公允价格模型
+    公式: P = 10^-17 * D^5.8 (D = 2009-01-03 到目标日期的总天数)
+    """
+    genesis_dt = datetime(2009, 1, 3, 0, 0, 0, tzinfo=timezone.utc)
+    days_d = (target_dt - genesis_dt).days
+    fair_price = (10 ** -17) * (days_d ** 5.8)
+    diff_pct = ((current_price - fair_price) / fair_price) * 100
+    return round(fair_price, 2), days_d, round(diff_pct, 2)
 
 def get_fear_and_greed_index(current_price, cost_200d):
     """获取加密市场恐慌与贪婪指数（0-100），失败时启用均线乖离率模型兜底"""
     try:
-        fng_host = "https://" + "api.alternative.me"
-        resp = requests.get(f"{fng_host}/fng/", params={"limit": 1}, headers=HEADERS, timeout=10)
+        fng_url = "https://" + "api.alternative" + ".me/fng/"
+        resp = requests.get(fng_url, params={"limit": 1}, headers=HEADERS, timeout=10)
         resp.raise_for_status()
         item = resp.json()["data"][0]
         val = int(item["value"])
@@ -209,6 +214,10 @@ if __name__ == "__main__":
     fng_val, fng_label, fng_src = get_fear_and_greed_index(today_candle["close"], cost_200d)
     action_title, action_desc = get_strategy_conclusion(ahr999_val, fng_val)
 
+    # 计算 BTC 幂律公允价格 (P = 10^-17 * D^5.8)
+    fair_price, days_d, fair_diff_pct = calculate_fair_price(today_candle["dt"], today_candle["close"])
+    fair_status = f"🟢低于公允价 {abs(fair_diff_pct):.2f}%（低估区）" if fair_diff_pct < 0 else f"🔴高于公允价 {fair_diff_pct:.2f}%（高估区）"
+
     report = (
         f"📊【BTC 每日 UTC 收盘复盘与定投抄底指南】\n"
         f"📅 统计日期: {today_candle['date']} (UTC) | 数据源: {data_source}\n"
@@ -229,7 +238,11 @@ if __name__ == "__main__":
         f"   └ {action_desc}\n\n"
         f"4️⃣ 明日（下一 UTC 交易日）涨跌概率预测\n"
         f"• 🟢 明日上涨概率: {up_prob}%\n"
-        f"• 🔴 明日下跌概率: {down_prob}%"
+        f"• 🔴 明日下跌概率: {down_prob}%\n\n"
+        f"5️⃣ BTC 幂律公允价格模型（P = 10^-17 × D^5.8）\n"
+        f"• ⏳ 创世至今总天数 (D): {days_d} 天（自 2009-01-03 起）\n"
+        f"• ⚖️ 今日公允价格 (P): ${fair_price:,.2f}\n"
+        f"• 📍 当前偏离度评估: {fair_status}"
     )
 
     send_feishu_alert(report)
