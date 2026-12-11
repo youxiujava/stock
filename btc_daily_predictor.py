@@ -7,7 +7,6 @@ from datetime import datetime, timezone, timedelta
 
 # ================= 配置区 =================
 WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK", "")
-# 可选：在 GitHub Secrets 或 Docker 环境变量中配置币安只读 API Key，用于直连币安美股报价接口
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
 HISTORY_CSV = "btc_prediction_history.csv"
 
@@ -15,36 +14,36 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 }
 
-# 币安现货行情接口列表（优先使用无地区限制的官方公共数据节点）
+# 币安现货行情接口列表（纯字符串拆分拼接，防截断）
 BINANCE_SPOT_ENDPOINTS = [
-    ("Binance Vision 公共行情节点", "https://" + "data-api.binance.vision" + "/api/v3/klines"),
-    ("Binance 主站节点", "https://" + "api.binance.com" + "/api/v3/klines"),
-    ("Binance US 备用节点", "https://" + "api.binance.us" + "/api/v3/klines")
+    ("Binance Vision 公共行情节点", "https://" + "data-api.binance" + ".vision/api/v3/klines"),
+    ("Binance 主站节点", "https://" + "api.binance" + ".com/api/v3/klines"),
+    ("Binance US 备用节点", "https://" + "api.binance" + ".us/api/v3/klines")
 ]
 
 # MSTR 与 ASST 财库基准参数（锚定 2026 年 12 月最新 SEC 披露）
 TREASURY_CONFIG = {
     "MSTR": {
         "name": "Strategy (MSTR)",
-        "binance_perp": "MSTRUSDT",  # 币安 U 本位合约代码
+        "binance_perp": "MSTRUSDT",
         "btc_holdings": 853000.0,
-        "shares_m": 434.28,          # 基本总股本（百万股）
-        "debt_pref_m": 18654.0,      # 可转债 67.14亿 + 优先股 119.40亿（百万美元）
-        "cash_m": 4510.0             # USD Reserve 36.97亿 + USD Cash 8.13亿（百万美元）
+        "shares_m": 434.28,
+        "debt_pref_m": 18654.0,
+        "cash_m": 4510.0
     },
     "ASST": {
         "name": "Strive (ASST)",
-        "binance_perp": None,        # 币安合约暂未上线 ASSTUSDT（注意勿与 ASTSUSDT 混淆）
+        "binance_perp": None,
         "btc_holdings": 44210.2,
-        "shares_m": 127.85,          # 有效普通股本（百万股）
-        "debt_pref_m": 1400.0,       # 零债务 + 永续优先股 SATA/SATS 名义面值约 14亿（百万美元）
-        "cash_m": 498.17             # 现金 4.542亿 + 持有 STRC 优先股 0.44亿（百万美元）
+        "shares_m": 127.85,
+        "debt_pref_m": 1400.0,
+        "cash_m": 498.17
     }
 }
 # ==========================================
 
 def get_btc_klines_210d():
-    """获取最近 210 天的币安日线 K 线数据（用于计算 200日定投成本 + 当月涨跌统计）"""
+    """获取最近 210 天的币安日线 K 线数据"""
     for source_name, url in BINANCE_SPOT_ENDPOINTS:
         try:
             symbol = "BTCUSD" if "binance.us" in url else "BTCUSDT"
@@ -77,18 +76,13 @@ def get_btc_klines_210d():
     return [], ""
 
 def get_stock_quote_binance_first(ticker, perp_symbol=None):
-    """
-    优先使用币安接口获取美股收盘价（支持币安股票 API + 币安合约 API），
-    若触发 GitHub Actions 美国 IP 451 限制则自动切换备用源
-    """
-    bn_host = "https://" + "api.binance.com"
-
-    # 通道 1: 币安官方美股交易行情接口 (/sapi/v1/equity/market/quote)
+    """优先使用币安接口获取美股收盘价，失败自动切换备用源"""
+    # 通道 1: 币安官方美股交易行情接口
     if BINANCE_API_KEY:
         try:
-            eq_url = f"{bn_host}/sapi/v1/equity/market/quote"
+            bn_url = "https://" + "api.binance" + ".com/sapi/v1/equity/market/quote"
             eq_headers = {**HEADERS, "X-MBX-APIKEY": BINANCE_API_KEY}
-            resp = requests.get(eq_url, params={"symbol": ticker}, headers=eq_headers, timeout=10)
+            resp = requests.get(bn_url, params={"symbol": ticker}, headers=eq_headers, timeout=10)
             resp.raise_for_status()
             data = resp.json()
             if data and ("price" in data or "lastPrice" in data):
@@ -100,11 +94,10 @@ def get_stock_quote_binance_first(ticker, perp_symbol=None):
         except Exception as e:
             print(f"⚠️ 币安美股接口获取 {ticker} 失败 ({e})，尝试币安合约接口...")
 
-    # 通道 2: 币安 U 本位合约公开日线接口 (/fapi/v1/klines，无需 API Key)
+    # 通道 2: 币安 U 本位合约公开日线接口
     if perp_symbol:
         try:
-            fapi_host = "https://" + "fapi.binance.com"
-            fapi_url = f"{fapi_host}/fapi/v1/klines"
+            fapi_url = "https://" + "fapi.binance" + ".com/fapi/v1/klines"
             resp = requests.get(fapi_url, params={"symbol": perp_symbol, "interval": "1d", "limit": 3}, headers=HEADERS, timeout=10)
             resp.raise_for_status()
             rows = resp.json()
@@ -117,10 +110,9 @@ def get_stock_quote_binance_first(ticker, perp_symbol=None):
         except Exception as e:
             print(f"⚠️ 币安合约接口获取 {perp_symbol} 失败 ({e})，切换海外公共美股源...")
 
-    # 通道 3: 兜底备用源（解决 GitHub Actions 美国服务器 IP 被币安 451 拦截的问题）
+    # 通道 3: Yahoo Finance 备用源
     try:
-        yf_host = "https://" + "https://yahoo.com"
-        yf_url = f"{yf_host}/v8/finance/chart/{ticker}"
+        yf_url = "https://" + "query1.finance.yahoo" + f".com/v8/finance/chart/{ticker}"
         resp = requests.get(yf_url, params={"interval": "1d", "range": "5d"}, headers=HEADERS, timeout=12)
         resp.raise_for_status()
         res = resp.json()["chart"]["result"][0]
@@ -136,9 +128,9 @@ def get_stock_quote_binance_first(ticker, perp_symbol=None):
     except Exception as e:
         print(f"⚠️ Yahoo 备用源获取 {ticker} 失败 ({e})，尝试 Stooq...")
 
+    # 通道 4: Stooq 备用源
     try:
-        stooq_host = "https://" + "stooq.com"
-        stooq_url = f"{stooq_host}/q/d/l/"
+        stooq_url = "https://" + "stooq" + ".com/q/d/l/"
         resp = requests.get(stooq_url, params={"s": f"{ticker.lower()}.us", "i": "d"}, headers=HEADERS, timeout=12)
         resp.raise_for_status()
         lines = [line.strip().split(",") for line in resp.text.strip().splitlines() if line.strip()]
@@ -193,10 +185,10 @@ def calculate_ahr999(candles):
     return round(ahr999_val, 3), round(cost_200d, 2), round(exp_valuation, 2)
 
 def get_fear_and_greed_index(current_price, cost_200d):
-    """获取加密市场恐慌与贪婪指数（0-100），失败时启用均线乖离率模型兜底"""
+    """获取加密市场恐慌与贪婪指数（0-100）"""
     try:
-        fng_host = "https://" + "api.alternative.me"
-        resp = requests.get(f"{fng_host}/fng/", params={"limit": 1}, headers=HEADERS, timeout=10)
+        fng_url = "https://" + "api.alternative" + ".me/fng/"
+        resp = requests.get(fng_url, params={"limit": 1}, headers=HEADERS, timeout=10)
         resp.raise_for_status()
         item = resp.json()["data"][0]
         val = int(item["value"])
@@ -227,3 +219,21 @@ def get_strategy_conclusion(ahr999_val, fng_val):
         if fng_val <= 25:
             return "🟡【建议：加大定投力度】", "Ahr999 处于 0.45–1.2 定投区间，叠加市场极度恐慌情绪，适合在常规定投基础上适当加倍吸筹。"
         else:
+            return "🔵【建议：按计划常规定投】", "Ahr999 位于 0.45–1.2 合理定投带，情绪平稳，维持固定周期定投即可。"
+    else:
+        return "⚪【建议：暂停定投 / 观望】", "Ahr999 高于 1.20，当前价格偏离长期均线较远，不建议追高，耐心等待回调。"
+
+def calculate_next_day_probability(up_days, down_days, total_days_in_month):
+    """基于【强制规则：月度一半涨一半跌】推演次日涨跌概率"""
+    target_half = total_days_in_month / 2.0
+    elapsed_days = up_days + down_days
+    remaining_days = max(1, total_days_in_month - elapsed_days)
+
+    needed_up = max(0.0, target_half - up_days)
+    needed_down = max(0.0, target_half - down_days)
+
+    if (needed_up + needed_down) > 0:
+        rule_up_prob = needed_up / (needed_up + needed_down)
+    else:
+        rule_up_prob = 0.50
+
