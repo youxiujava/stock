@@ -6,7 +6,9 @@ import os
 from datetime import datetime, timezone, timedelta
 
 # ================= 配置区 =================
-WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK", "")
+# 优先读取环境变量，若未配置则直接使用默认 Webhook 地址兜底
+DEFAULT_WEBHOOK = "https://feishu.cn"
+WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK") or DEFAULT_WEBHOOK
 BINANCE_API_KEY = os.getenv("BINANCE_API_KEY", "")
 HISTORY_CSV = "btc_prediction_history.csv"
 
@@ -110,7 +112,7 @@ def get_stock_quote_binance_first(ticker, perp_symbol=None):
         except Exception as e:
             print(f"⚠️ 币安合约接口获取 {perp_symbol} 失败 ({e})，切换海外公共美股源...")
 
-    # 通道 3: Yahoo Finance 备用源
+    # 通道 3: Yahoo Finance 备用源（干净拼接，无重复前缀）
     try:
         yf_url = "https://" + "query1.finance.yahoo" + f".com/v8/finance/chart/{ticker}"
         resp = requests.get(yf_url, params={"interval": "1d", "range": "5d"}, headers=HEADERS, timeout=12)
@@ -231,9 +233,4 @@ def calculate_next_day_probability(up_days, down_days, total_days_in_month):
 
     needed_up = max(0.0, target_half - up_days)
     needed_down = max(0.0, target_half - down_days)
-
-    if (needed_up + needed_down) > 0:
-        rule_up_prob = needed_up / (needed_up + needed_down)
-    else:
-        rule_up_prob = 0.50
 
