@@ -53,6 +53,34 @@ def get_btc_klines_210d():
 
     return [], ""
 
+def get_usd_to_cny_rate():
+    """获取实时美元兑人民币 (USD/CNY) 汇率，内置双源容灾与兜底"""
+    # 源 1: ExchangeRate-API 免费公开接口
+    try:
+        er_url = "https://" + "open.er-api" + ".com/v6/latest/USD"
+        resp = requests.get(er_url, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        rate = float(resp.json()["rates"]["CNY"])
+        if rate > 0:
+            print(f"✅ 获取实时 USD/CNY 汇率成功: {rate:.4f}")
+            return rate, "实时汇率"
+    except Exception as e:
+        print(f"⚠️ 汇率源 1 获取失败 ({e})，切换备用源...")
+
+    # 源 2: Frankfurter 欧洲央行公开汇率接口
+    try:
+        ff_url = "https://" + "api.frankfurter" + ".app/latest"
+        resp = requests.get(ff_url, params={"from": "USD", "to": "CNY"}, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        rate = float(resp.json()["rates"]["CNY"])
+        if rate > 0:
+            print(f"✅ 从备用源获取 USD/CNY 汇率成功: {rate:.4f}")
+            return rate, "实时汇率"
+    except Exception as e:
+        print(f"⚠️ 汇率源 2 也获取失败 ({e})，启用默认参考汇率 7.25")
+
+    return 7.25, "默认参考汇率"
+
 def calculate_ahr999(candles):
     """计算经典 Ahr999 囤币指标"""
     recent_200 = candles[-200:]
@@ -219,10 +247,17 @@ if __name__ == "__main__":
     fair_price, days_d, fair_diff_pct = calculate_fair_price(today_candle["dt"], today_candle["close"])
     fair_status = f"🟢低于公允价 {abs(fair_diff_pct):.2f}%（低估区）" if fair_diff_pct < 0 else f"🔴高于公允价 {fair_diff_pct:.2f}%（高估区）"
 
-    # 计算个人持仓剩余总资产与今日资产浮动
+    # 获取实时 USD/CNY 汇率并核算个人美元与人民币资产
+    usd_cny, rate_src = get_usd_to_cny_rate()
+
     my_total_usd = MY_BTC_HOLDINGS * today_candle["close"]
-    my_daily_pnl = MY_BTC_HOLDINGS * (today_candle["close"] - today_candle["open"])
+    my_total_cny = my_total_usd * usd_cny
+
+    my_daily_pnl_usd = MY_BTC_HOLDINGS * (today_candle["close"] - today_candle["open"])
+    my_daily_pnl_cny = my_daily_pnl_usd * usd_cny
+
     my_fair_usd = MY_BTC_HOLDINGS * fair_price
+    my_fair_cny = my_fair_usd * usd_cny
 
     report = (
         f"📊【BTC 每日 UTC 收盘复盘与定投抄底指南】\n"
@@ -233,25 +268,3 @@ if __name__ == "__main__":
         f"• UTC 23:59 收盘价: ${today_candle['close']:,.2f}\n"
         f"• 今日最终标记: 【{today_candle['status']}】 ({pct_change:+.2f}%)\n\n"
         f"2️⃣ 本月涨跌平衡统计（强制规则：月内半涨半跌）\n"
-        f"• {now_utc.month}月总天数: {total_days_in_month} 天（基准目标: 涨/跌各约 {total_days_in_month/2:.1f} 天）\n"
-        f"• 截至今日累计: 涨 {up_days} 天 | 跌 {down_days} 天（本月剩余 {rem_days} 天）\n"
-        f"• 当月逐日明细:\n{daily_breakdown_text}\n\n"
-        f"3️⃣ 核心估值与市场恐慌指标\n"
-        f"• 📐 Ahr999 指标: {ahr999_val}（<0.45抄底 | 0.45~1.2定投）\n"
-        f"   └ 200日定投成本: ${cost_200d:,.2f} | 拟合估值: ${exp_val:,.2f}\n"
-        f"• 😱 恐慌贪婪指数: {fng_val} / 100（{fng_label} · {fng_src}）\n"
-        f"• 💡 综合操作结论: {action_title}\n"
-        f"   └ {action_desc}\n\n"
-        f"4️⃣ 明日（下一 UTC 交易日）涨跌概率预测\n"
-        f"• 🟢 明日上涨概率: {up_prob}%\n"
-        f"• 🔴 明日下跌概率: {down_prob}%\n\n"
-        f"5️⃣ BTC 幂律公允价格模型（P = 10^-17 × D^5.8）\n"
-        f"• ⏳ 创世至今总天数 (D): {days_d} 天（自 2009-01-03 起）\n"
-        f"• ⚖️ 今日公允价格 (P): ${fair_price:,.2f}\n"
-        f"• 📍 当前偏离度评估: {fair_status}\n\n"
-        f"6️⃣ 我的持仓资产核算（{MY_BTC_HOLDINGS} BTC）\n"
-        f"• 💰 当前剩余总资产: ${my_total_usd:,.2f}（今日浮动: {my_daily_pnl:+,.2f}）\n"
-        f"• 🎯 按今日公允价估值: ${my_fair_usd:,.2f}"
-    )
-
-    send_feishu_alert(report)
