@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 # ================= 配置区 =================
 WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK", "")
 MY_BTC_HOLDINGS = 2.39  # 你的个人 BTC 持仓数量
-USD_TO_CNY = 6       # 固定人民币参考汇率
+USD_TO_CNY = 6.6       # 固定人民币参考汇率
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
