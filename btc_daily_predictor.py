@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 # ================= 配置区 =================
 WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK", "")
+MY_BTC_HOLDINGS = 2.39  # 你的个人 BTC 持仓数量
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -178,7 +179,7 @@ def send_feishu_alert(full_text):
 
 if __name__ == "__main__":
     now_utc = datetime.now(timezone.utc)
-    print(f"🚀 [{now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC] 开始执行币安 BTC 每日收盘统计、估值与操作策略推演...")
+    print(f"🚀 [{now_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC] 开始执行币安 BTC 每日收盘统计、估值与资产核算...")
 
     candles, data_source = get_btc_klines_210d()
     if not candles:
@@ -218,6 +219,11 @@ if __name__ == "__main__":
     fair_price, days_d, fair_diff_pct = calculate_fair_price(today_candle["dt"], today_candle["close"])
     fair_status = f"🟢低于公允价 {abs(fair_diff_pct):.2f}%（低估区）" if fair_diff_pct < 0 else f"🔴高于公允价 {fair_diff_pct:.2f}%（高估区）"
 
+    # 计算个人持仓剩余总资产与今日资产浮动
+    my_total_usd = MY_BTC_HOLDINGS * today_candle["close"]
+    my_daily_pnl = MY_BTC_HOLDINGS * (today_candle["close"] - today_candle["open"])
+    my_fair_usd = MY_BTC_HOLDINGS * fair_price
+
     report = (
         f"📊【BTC 每日 UTC 收盘复盘与定投抄底指南】\n"
         f"📅 统计日期: {today_candle['date']} (UTC) | 数据源: {data_source}\n"
@@ -242,7 +248,10 @@ if __name__ == "__main__":
         f"5️⃣ BTC 幂律公允价格模型（P = 10^-17 × D^5.8）\n"
         f"• ⏳ 创世至今总天数 (D): {days_d} 天（自 2009-01-03 起）\n"
         f"• ⚖️ 今日公允价格 (P): ${fair_price:,.2f}\n"
-        f"• 📍 当前偏离度评估: {fair_status}"
+        f"• 📍 当前偏离度评估: {fair_status}\n\n"
+        f"6️⃣ 我的持仓资产核算（{MY_BTC_HOLDINGS} BTC）\n"
+        f"• 💰 当前剩余总资产: ${my_total_usd:,.2f}（今日浮动: {my_daily_pnl:+,.2f}）\n"
+        f"• 🎯 按今日公允价估值: ${my_fair_usd:,.2f}"
     )
 
     send_feishu_alert(report)
