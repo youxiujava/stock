@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from bs4 import BeautifulSoup
 
-# ================= 配置区 =================
+# ================= 配置区1 =================
 HEADERS = {
     "User-Agent": "PersonalResearchTracker linghuadeya@gmail.com",
     "Accept-Encoding": "gzip, deflate"
