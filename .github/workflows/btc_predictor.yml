@@ -3,7 +3,7 @@ name: BTC Daily Trend & Probability Predictor
 on:
   schedule:
     # 每天 UTC 时间 23:59 自动运行（对应北京时间次日 07:59）
-    - cron: '59 23 * * *'
+    - cron: '58 23 * * *'
   # 允许在 GitHub 网页端随时手动点击运行测试
   workflow_dispatch:
 
